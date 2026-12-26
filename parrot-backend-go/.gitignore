@@ -11,6 +11,9 @@
 # 上传文件
 uploads/
 
+# Redis 本地快照
+dump.rdb
+
 # IDE
 .idea/
 .vscode/

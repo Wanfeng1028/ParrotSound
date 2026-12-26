@@ -7,6 +7,7 @@ import (
 	"log"
 	"time"
 
+	"parrot-backend-go/internal/config"
 	"parrot-backend-go/internal/model"
 
 	"github.com/google/uuid"
@@ -23,7 +24,7 @@ type Queue struct {
 func NewQueue(db *gorm.DB, redisURL string) *Queue {
 	return &Queue{
 		db:     db,
-		client: asynq.NewClient(asynq.RedisClientOpt{Addr: redisURL}),
+		client: asynq.NewClient(asynq.RedisClientOpt{Addr: config.RedisAddr(redisURL)}),
 	}
 }
 
@@ -34,11 +35,14 @@ func (q *Queue) Close() error {
 
 // EnqueueTask 入队 Asynq 任务
 func (q *Queue) EnqueueTask(ctx context.Context, taskType string, payload []byte, taskID string) error {
-	task := asynq.NewTask(taskType, payload, asynq.TaskID(taskID))
-	_, err := q.client.EnqueueContext(ctx, task,
+	task := asynq.NewTask(taskType, payload,
+		asynq.TaskID(taskID),
+		asynq.Queue(QueueForType(taskType)),
 		asynq.MaxRetry(3),
 		asynq.Timeout(120*time.Second),
+		asynq.Retention(72*time.Hour),
 	)
+	_, err := q.client.EnqueueContext(ctx, task)
 	return err
 }
 
@@ -61,6 +65,20 @@ func (q *Queue) CreateTask(taskType string, userID uint, payload interface{}) (s
 	return taskID, nil
 }
 
+// Submit 创建记录并入队
+func (q *Queue) Submit(ctx context.Context, taskType string, userID uint, payload interface{}) (string, error) {
+	taskID, err := q.CreateTask(taskType, userID, payload)
+	if err != nil {
+		return "", err
+	}
+	payloadBytes, _ := json.Marshal(payload)
+	if err := q.EnqueueTask(ctx, taskType, payloadBytes, taskID); err != nil {
+		q.MarkFailed(taskID, "入队失败: "+err.Error())
+		return "", err
+	}
+	return taskID, nil
+}
+
 // GetTask 查询任务状态（给前端轮询用）
 func (q *Queue) GetTask(taskID string, userID uint) (*model.Task, error) {
 	var task model.Task
@@ -71,7 +89,7 @@ func (q *Queue) GetTask(taskID string, userID uint) (*model.Task, error) {
 	return &task, nil
 }
 
-// claimTask 原子抢占：只有 status=queued 的任务才能被处理
+// claimTask 原子抢占：queued 首次执行，running 允许 Asynq 重试
 func (q *Queue) claimTask(taskID string) bool {
 	result := q.db.Model(&model.Task{}).
 		Where("id = ? AND status = ?", taskID, "queued").
@@ -79,7 +97,14 @@ func (q *Queue) claimTask(taskID string) bool {
 			"status":   "running",
 			"progress": 15,
 		})
-	return result.RowsAffected > 0
+	if result.RowsAffected > 0 {
+		return true
+	}
+	var current model.Task
+	if err := q.db.Select("status").Where("id = ?", taskID).First(&current).Error; err != nil {
+		return false
+	}
+	return current.Status == "running"
 }
 
 // markCompleted 标记任务完成

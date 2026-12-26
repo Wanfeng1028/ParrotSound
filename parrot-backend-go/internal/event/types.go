@@ -2,9 +2,10 @@ package event
 
 // 事件类型常量（作为 Asynq 任务类型 + outbox.event_type）
 const (
-	EventVoiceCloneCompleted = "event:voice_clone_completed"
-	EventDubbingExportDone   = "event:dubbing_export_done"
-	EventFeedbackReceived    = "event:feedback_received"
+	EventVoiceCloneCompleted  = "event:voice_clone_completed"
+	EventDubbingExportDone    = "event:dubbing_export_done"
+	EventFeedbackReceived     = "event:feedback_received"
+	EventTeachingGenerateDone = "event:teaching_generate_done"
 )
 
 // VoiceCloneCompletedEvent 声音克隆完成事件
@@ -25,4 +26,11 @@ type DubbingExportDoneEvent struct {
 type FeedbackReceivedEvent struct {
 	UserID     uint `json:"userId"`
 	FeedbackID uint `json:"feedbackId"`
+}
+
+// TeachingGenerateDoneEvent 教学生成完成事件
+type TeachingGenerateDoneEvent struct {
+	UserID uint   `json:"userId"`
+	JobID  uint   `json:"jobId"`
+	Title  string `json:"title"`
 }

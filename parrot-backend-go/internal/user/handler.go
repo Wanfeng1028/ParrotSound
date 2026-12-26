@@ -3,11 +3,17 @@ package user
 import (
 	"context"
 	"encoding/json"
+	"sort"
 	"strconv"
+	"strings"
 
+	"parrot-backend-go/internal/config"
+	"parrot-backend-go/internal/dto"
 	"parrot-backend-go/internal/model"
 	"parrot-backend-go/kitex_gen/user"
 	"parrot-backend-go/kitex_gen/user/userservice"
+	"parrot-backend-go/kitex_gen/voice"
+	"parrot-backend-go/kitex_gen/voice/voiceservice"
 	"parrot-backend-go/pkg/response"
 	"parrot-backend-go/pkg/util"
 
@@ -16,17 +22,18 @@ import (
 )
 
 // Handler 用户接口处理器
-// 通过 Kitex RPC 调用 user-service；GetHistory 仍直接查询本地 jobs/voices 表
 type Handler struct {
-	db     *gorm.DB
-	client userservice.Client
+	db          *gorm.DB
+	client      userservice.Client
+	voiceClient voiceservice.Client
+	cfg         *config.Config
 }
 
-func NewHandler(db *gorm.DB, client userservice.Client) *Handler {
-	return &Handler{db: db, client: client}
+func NewHandler(db *gorm.DB, client userservice.Client, voiceClient voiceservice.Client, cfg *config.Config) *Handler {
+	return &Handler{db: db, client: client, voiceClient: voiceClient, cfg: cfg}
 }
 
-// UpdateProfile PUT /api/user/profile（含头像上传）
+// UpdateProfile PUT /api/users/profile（含头像上传）
 func (h *Handler) UpdateProfile(ctx context.Context, c *app.RequestContext) {
 	userID := c.MustGet("userID").(uint)
 
@@ -45,11 +52,12 @@ func (h *Handler) UpdateProfile(ctx context.Context, c *app.RequestContext) {
 		req.Gender = &v
 	}
 
-	// 头像上传
+	uploadDir := "./uploads"
+	if h.cfg != nil && h.cfg.UploadDir != "" {
+		uploadDir = h.cfg.UploadDir
+	}
 	if file, err := c.FormFile("avatar"); err == nil {
-		filename := "avatar_" + strconv.Itoa(int(userID)) + "_" + file.Filename
-		if err := util.SaveUploadedFile(file, "uploads/"+filename); err == nil {
-			avatarURL := "/uploads/" + filename
+		if avatarURL, err := util.SaveUpload(file, uploadDir); err == nil {
 			req.AvatarUrl = &avatarURL
 		}
 	}
@@ -60,10 +68,10 @@ func (h *Handler) UpdateProfile(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	response.OK(c, u, "资料已更新")
+	response.OK(c, dto.SafeUser(u), "资料已更新")
 }
 
-// UpdatePassword PUT /api/user/password
+// UpdatePassword PUT /api/users/password
 func (h *Handler) UpdatePassword(ctx context.Context, c *app.RequestContext) {
 	userID := c.MustGet("userID").(uint)
 	var req struct {
@@ -91,19 +99,18 @@ func (h *Handler) UpdatePassword(ctx context.Context, c *app.RequestContext) {
 		UserId:          int64(userID),
 		Password:        req.Password,
 		ConfirmPassword: req.ConfirmPassword,
-	}
-	if req.Q1 != "" {
-		rpcReq.Q1 = &req.Q1
-	}
-	if req.Q2 != "" {
-		rpcReq.Q2 = &req.Q2
-	}
-	if req.Q3 != "" {
-		rpcReq.Q3 = &req.Q3
+		Q1:              &req.Q1,
+		Q2:              &req.Q2,
+		Q3:              &req.Q3,
 	}
 
 	_, err := h.client.UpdatePassword(ctx, rpcReq)
 	if err != nil {
+		msg := err.Error()
+		if msg == "密保答案不匹配" || strings.Contains(msg, "密保") {
+			response.Fail400(c, "密保答案不匹配")
+			return
+		}
 		response.Fail(c, 500, 500, "用户服务暂时不可用")
 		return
 	}
@@ -111,8 +118,7 @@ func (h *Handler) UpdatePassword(ctx context.Context, c *app.RequestContext) {
 	response.OK(c, nil, "密码修改成功")
 }
 
-// GetHistory GET /api/user/history
-// jobs/voices 表位于网关，仍直接查询本地 DB
+// GetHistory GET /api/users/history
 func (h *Handler) GetHistory(ctx context.Context, c *app.RequestContext) {
 	userID := c.MustGet("userID").(uint)
 	historyType := c.DefaultQuery("type", "all")
@@ -125,15 +131,9 @@ func (h *Handler) GetHistory(ctx context.Context, c *app.RequestContext) {
 		pageSize = 12
 	}
 
-	// 查 jobs
 	var jobs []model.Job
 	h.db.Where("user_id = ?", userID).Order("created_at DESC").Find(&jobs)
 
-	// 查 voices
-	var voices []model.Voice
-	h.db.Where("user_id = ?", userID).Order("created_at DESC").Find(&voices)
-
-	// 合并
 	type historyItem struct {
 		ID       string `json:"id"`
 		ItemID   uint   `json:"itemId"`
@@ -155,23 +155,31 @@ func (h *Handler) GetHistory(ctx context.Context, c *app.RequestContext) {
 			items = append(items, historyItem{
 				ID:     j.Type + "-" + strconv.Itoa(int(j.ID)),
 				ItemID: j.ID, Type: t, Title: j.Title,
-				Date:   j.CreatedAt.Format("2006-01-02T15:04:05Z"),
+				Date:   j.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
 				Status: j.Status, AudioURL: j.AudioURL,
 			})
 		}
 	}
-	for _, v := range voices {
-		if historyType == "all" || historyType == "voice" {
-			items = append(items, historyItem{
-				ID:     "voice-" + strconv.Itoa(int(v.ID)),
-				ItemID: v.ID, Type: "voice", Title: v.Name,
-				Date:  v.CreatedAt.Format("2006-01-02T15:04:05Z"),
-				Cover: v.CoverURL, Status: v.Visibility, AudioURL: v.SampleAudioURL,
-			})
+
+	if h.voiceClient != nil && (historyType == "all" || historyType == "voice") {
+		voices, err := h.voiceClient.ListByUser(ctx, int64(userID))
+		if err == nil {
+			for _, v := range voices {
+				if v == nil {
+					continue
+				}
+				items = append(items, historyItem{
+					ID:     "voice-" + strconv.Itoa(int(v.Id)),
+					ItemID: uint(v.Id), Type: "voice", Title: v.Name,
+					Date:  v.CreatedAt,
+					Cover: v.CoverUrl, Status: v.Visibility, AudioURL: v.SampleAudioUrl,
+				})
+			}
 		}
 	}
 
-	// 手动分页
+	sort.Slice(items, func(i, j int) bool { return items[i].Date > items[j].Date })
+
 	total := len(items)
 	start := (page - 1) * pageSize
 	if start > total {
@@ -181,11 +189,15 @@ func (h *Handler) GetHistory(ctx context.Context, c *app.RequestContext) {
 	if end > total {
 		end = total
 	}
+	pageItems := items[start:end]
+	if pageItems == nil {
+		pageItems = []historyItem{}
+	}
 
-	response.Paginated(c, items[start:end], int64(total), page, pageSize)
+	response.Paginated(c, pageItems, int64(total), page, pageSize)
 }
 
-// GetInteractions GET /api/user/interactions
+// GetInteractions GET /api/users/interactions
 func (h *Handler) GetInteractions(ctx context.Context, c *app.RequestContext) {
 	userID := c.MustGet("userID").(uint)
 	tab := c.DefaultQuery("type", "all")
@@ -227,13 +239,30 @@ func (h *Handler) GetInteractions(ctx context.Context, c *app.RequestContext) {
 			}
 		}
 
+		voiceName := "声音已删除"
+		voiceCover := ""
+		if h.voiceClient != nil {
+			if v, err := h.voiceClient.ValidateForUser(ctx, &voice.ValidateVoiceReq{Id: int64(item.VoiceID), UserId: int64(userID)}); err == nil && v != nil {
+				voiceName = v.Name
+				voiceCover = v.CoverUrl
+			} else if publics, err := h.voiceClient.ListPublic(ctx, &voice.ListPublicReq{Filter: "all"}); err == nil {
+				for _, pv := range publics {
+					if pv != nil && pv.Id == int64(item.VoiceID) {
+						voiceName = pv.Name
+						voiceCover = pv.CoverUrl
+						break
+					}
+				}
+			}
+		}
+
 		items[i] = map[string]interface{}{
 			"id":          item.ID,
 			"type":        item.Type,
 			"actorName":   actorName,
 			"actorAvatar": actorAvatar,
-			"voiceName":   "声音已删除",
-			"voiceCover":  "",
+			"voiceName":   voiceName,
+			"voiceCover":  voiceCover,
 			"createdAt":   item.CreatedAt,
 		}
 	}
@@ -241,7 +270,7 @@ func (h *Handler) GetInteractions(ctx context.Context, c *app.RequestContext) {
 	response.Paginated(c, items, resp.Total, int(resp.Page), int(resp.PageSize))
 }
 
-// GetNotifications GET /api/user/notifications
+// GetNotifications GET /api/users/notifications
 func (h *Handler) GetNotifications(ctx context.Context, c *app.RequestContext) {
 	userID := c.MustGet("userID").(uint)
 	tab := c.DefaultQuery("type", "all")
@@ -271,10 +300,15 @@ func (h *Handler) GetNotifications(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	response.Paginated(c, notifications, resp.Total, int(resp.Page), int(resp.PageSize))
+	items := make([]map[string]interface{}, len(notifications))
+	for i, n := range notifications {
+		items[i] = dto.Notification(n)
+	}
+
+	response.Paginated(c, items, resp.Total, int(resp.Page), int(resp.PageSize))
 }
 
-// ReadNotification POST /api/user/notifications/:id/read
+// ReadNotification POST /api/users/notifications/:id/read
 func (h *Handler) ReadNotification(ctx context.Context, c *app.RequestContext) {
 	userID := c.MustGet("userID").(uint)
 	notifID, _ := strconv.ParseUint(c.Param("id"), 10, 64)

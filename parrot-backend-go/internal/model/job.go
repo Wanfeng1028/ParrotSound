@@ -51,9 +51,17 @@ type Notification struct {
 	Type      string    `gorm:"size:20;default:info" json:"type"` // info/success/warning/error
 	Title     string    `gorm:"size:200" json:"title"`
 	Desc      string    `gorm:"type:text" json:"desc"`
-	IsRead    bool      `gorm:"default:false;index:idx_user_read" json:"isRead"`
-	EventID   string    `gorm:"uniqueIndex;size:36" json:"eventId"` // 幂等键
+	IsRead    bool      `gorm:"column:is_read;default:false;index:idx_user_read" json:"read"`
+	EventID   *string   `gorm:"uniqueIndex;size:64" json:"-"` // 幂等键，空值用 NULL 避免唯一冲突
 	CreatedAt time.Time `json:"createdAt"`
 }
 
 func (Notification) TableName() string { return "notifications" }
+
+// EventIDPtr 将非空事件 ID 转为指针，空串存 NULL
+func EventIDPtr(id string) *string {
+	if id == "" {
+		return nil
+	}
+	return &id
+}

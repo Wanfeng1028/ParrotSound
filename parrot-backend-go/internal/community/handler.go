@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"parrot-backend-go/internal/dto"
 	"parrot-backend-go/kitex_gen/user"
 	"parrot-backend-go/kitex_gen/user/userservice"
 	"parrot-backend-go/kitex_gen/voice"
@@ -38,14 +39,12 @@ func (h *Handler) ListVoices(ctx context.Context, c *app.RequestContext) {
 		pageSize = 12
 	}
 
-	// voice-service 拉取所有公开声音，网关侧再做过滤/排序/分页
 	allVoices, err := h.voiceClient.ListPublic(ctx, &voice.ListPublicReq{Search: search, Filter: "all"})
 	if err != nil {
 		response.Fail(c, 500, 500, "获取声音列表失败")
 		return
 	}
 
-	// 客户端过滤：语言 + 搜索（大小写不敏感，兼容原 ILIKE 行为）
 	q := strings.ToLower(search)
 	filtered := make([]*voice.Voice, 0, len(allVoices))
 	for _, v := range allVoices {
@@ -65,7 +64,6 @@ func (h *Handler) ListVoices(ctx context.Context, c *app.RequestContext) {
 		filtered = append(filtered, v)
 	}
 
-	// 排序：recommend=likeCount DESC, newest=createdAt DESC, hot=playCount DESC
 	switch sortParam {
 	case "newest":
 		sort.Slice(filtered, func(i, j int) bool { return filtered[i].CreatedAt > filtered[j].CreatedAt })
@@ -76,8 +74,6 @@ func (h *Handler) ListVoices(ctx context.Context, c *app.RequestContext) {
 	}
 
 	total := int64(len(filtered))
-
-	// 手动分页
 	start := (page - 1) * pageSize
 	if start > len(filtered) {
 		start = len(filtered)
@@ -88,8 +84,7 @@ func (h *Handler) ListVoices(ctx context.Context, c *app.RequestContext) {
 	}
 	paged := filtered[start:end]
 
-	// 批量获取作者信息
-	userMap := h.userMap(ctx, c, collectUserIDs(paged))
+	userMap := h.userMap(ctx, collectUserIDs(paged))
 
 	items := make([]map[string]interface{}, len(paged))
 	for i, v := range paged {
@@ -140,8 +135,7 @@ func (h *Handler) Rankings(ctx context.Context, c *app.RequestContext) {
 
 	voices := resp.GetItems()
 	total := resp.GetTotal()
-
-	userMap := h.userMap(ctx, c, collectUserIDs(voices))
+	userMap := h.userMap(ctx, collectUserIDs(voices))
 
 	items := make([]map[string]interface{}, len(voices))
 	for i, v := range voices {
@@ -164,22 +158,18 @@ func (h *Handler) Rankings(ctx context.Context, c *app.RequestContext) {
 	response.Paginated(c, items, total, page, pageSize)
 }
 
-// Like POST /api/community/voices/:id/like
 func (h *Handler) Like(ctx context.Context, c *app.RequestContext) {
 	h.mutateStat(ctx, c, "like_count", "like", "点赞成功")
 }
 
-// Play POST /api/community/voices/:id/play
 func (h *Handler) Play(ctx context.Context, c *app.RequestContext) {
 	h.mutateStat(ctx, c, "play_count", "play", "试听次数已更新")
 }
 
-// Favorite POST /api/community/voices/:id/favorite
 func (h *Handler) Favorite(ctx context.Context, c *app.RequestContext) {
 	h.mutateStat(ctx, c, "favorite_count", "favorite", "收藏成功")
 }
 
-// Use POST /api/community/voices/:id/use
 func (h *Handler) Use(ctx context.Context, c *app.RequestContext) {
 	h.mutateStat(ctx, c, "use_count", "use", "已加入创作流程")
 }
@@ -188,14 +178,12 @@ func (h *Handler) mutateStat(ctx context.Context, c *app.RequestContext, field, 
 	userID := c.MustGet("userID").(uint)
 	voiceID, _ := strconv.ParseUint(c.Param("id"), 10, 64)
 
-	// voice-service 递增计数并返回最新声音
 	v, err := h.voiceClient.IncrementStat(ctx, &voice.IncrementStatReq{Id: int64(voiceID), Field: field})
 	if err != nil {
 		response.Fail404(c, "声音不存在")
 		return
 	}
 
-	// like/favorite/use 才创建互动记录 + 通知
 	if interactionType != "play" {
 		label := map[string]string{"like": "点赞", "favorite": "收藏", "use": "使用"}[interactionType]
 		_, _ = h.userClient.CreateInteraction(ctx, &user.CreateInteractionReq{
@@ -204,19 +192,24 @@ func (h *Handler) mutateStat(ctx context.Context, c *app.RequestContext, field, 
 			VoiceId: int64(voiceID),
 			Type:    interactionType,
 		})
-		_, _ = h.userClient.CreateNotification(ctx, &user.CreateNotificationReq{
-			UserId:  v.UserId,
-			Type:    "info",
-			Title:   "你的声音收到了新的" + label,
-			Desc:    "作品「" + v.Name + "」被" + label + "。",
-			EventId: interactionType + "-" + strconv.Itoa(int(userID)) + "-" + strconv.Itoa(int(voiceID)),
-		})
+		if interactionType == "like" {
+			_, _ = h.userClient.CreateNotification(ctx, &user.CreateNotificationReq{
+				UserId:  v.UserId,
+				Type:    "info",
+				Title:   "你的声音收到了新的" + label,
+				Desc:    "作品「" + v.Name + "」被" + label + "。",
+				EventId: interactionType + "-" + strconv.Itoa(int(userID)) + "-" + strconv.Itoa(int(voiceID)),
+			})
+		}
 	}
 
-	response.OK(c, v, msg)
+	if interactionType == "use" {
+		response.OK(c, map[string]interface{}{"voiceId": v.Id}, msg)
+		return
+	}
+	response.OK(c, dto.VoiceModel(v), msg)
 }
 
-// collectUserIDs 从声音列表中收集去重的作者 ID
 func collectUserIDs(voices []*voice.Voice) []int64 {
 	seen := map[int64]bool{}
 	ids := []int64{}
@@ -230,8 +223,7 @@ func collectUserIDs(voices []*voice.Voice) []int64 {
 	return ids
 }
 
-// userMap 批量获取用户信息并构建 id -> User 映射
-func (h *Handler) userMap(ctx context.Context, c *app.RequestContext, ids []int64) map[int64]*user.User {
+func (h *Handler) userMap(ctx context.Context, ids []int64) map[int64]*user.User {
 	m := map[int64]*user.User{}
 	if len(ids) == 0 {
 		return m

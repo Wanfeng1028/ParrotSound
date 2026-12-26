@@ -3,7 +3,6 @@ package teaching
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -45,10 +44,14 @@ func (h *Handler) ListProjects(ctx context.Context, c *app.RequestContext) {
 	h.db.Where("user_id = ?", userID).Order("updated_at DESC").
 		Offset((page - 1) * pageSize).Limit(pageSize).Find(&projects)
 
-	models := h.listModels()
 	response.OK(c, map[string]interface{}{
-		"items":  projects,
-		"models": models,
+		"items": map[string]interface{}{
+			"items":    projects,
+			"total":    total,
+			"page":     page,
+			"pageSize": pageSize,
+		},
+		"models": h.listModels(),
 	})
 }
 
@@ -114,9 +117,17 @@ func (h *Handler) SaveProject(ctx context.Context, c *app.RequestContext) {
 	}
 
 	if req.ID > 0 {
-		// 更新
-		h.db.Model(&model.TeachingProject{}).Where("id = ? AND user_id = ?", req.ID, userID).Updates(project)
-		h.db.First(project, req.ID)
+		var existing model.TeachingProject
+		if err := h.db.Where("id = ? AND user_id = ?", req.ID, userID).First(&existing).Error; err != nil {
+			response.Fail404(c, "教学项目不存在")
+			return
+		}
+		project.ID = req.ID
+		project.CreatedAt = existing.CreatedAt
+		if err := h.db.Save(project).Error; err != nil {
+			response.Fail400(c, "保存失败")
+			return
+		}
 	} else {
 		if err := h.db.Create(project).Error; err != nil {
 			response.Fail400(c, "保存失败")
@@ -147,11 +158,12 @@ func (h *Handler) AIScript(ctx context.Context, c *app.RequestContext) {
 
 	payload := task.DubbingDraftPayload{
 		UserID: userID,
-		Prompt: fmt.Sprintf("请为一节课程生成一段条理清晰、适合课堂讲解的中文讲稿：%s", prompt),
+		Prompt: prompt,
 		Model:  req.Model,
+		Kind:   "teaching",
 	}
 
-	taskID, err := h.enqueueTask(ctx, task.TypeDubbingDraft, userID, payload)
+	taskID, err := h.queue.Submit(ctx, task.TypeTeachingScript, userID, payload)
 	if err != nil {
 		response.Fail400(c, err.Error())
 		return
@@ -163,8 +175,12 @@ func (h *Handler) AIScript(ctx context.Context, c *app.RequestContext) {
 func (h *Handler) Generate(ctx context.Context, c *app.RequestContext) {
 	userID := c.MustGet("userID").(uint)
 	var req struct {
-		Title  string `json:"title"`
-		Script string `json:"script"`
+		Title      string `json:"title"`
+		Script     string `json:"script"`
+		VoiceID    *uint  `json:"voiceId"`
+		Ratio      string `json:"ratio"`
+		Resolution string `json:"resolution"`
+		Bitrate    string `json:"bitrate"`
 	}
 	if err := c.BindAndValidate(&req); err != nil {
 		response.Fail400(c, "请求参数错误")
@@ -178,13 +194,17 @@ func (h *Handler) Generate(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	payload := task.DubbingAudioPayload{
-		UserID: userID,
-		Text:   script,
-		Title:  title,
+	payload := task.TeachingGeneratePayload{
+		UserID:     userID,
+		Title:      title,
+		Script:     script,
+		VoiceID:    req.VoiceID,
+		Ratio:      req.Ratio,
+		Resolution: req.Resolution,
+		Bitrate:    req.Bitrate,
 	}
 
-	taskID, err := h.enqueueTask(ctx, task.TypeDubbingExport, userID, payload)
+	taskID, err := h.queue.Submit(ctx, task.TypeTeachingGenerate, userID, payload)
 	if err != nil {
 		response.Fail400(c, err.Error())
 		return
@@ -192,25 +212,12 @@ func (h *Handler) Generate(ctx context.Context, c *app.RequestContext) {
 	response.TaskCreated(c, taskID)
 }
 
-func (h *Handler) enqueueTask(ctx context.Context, taskType string, userID uint, payload interface{}) (string, error) {
-	taskID, err := h.queue.CreateTask(taskType, userID, payload)
-	if err != nil {
-		return "", err
-	}
-	payloadBytes, _ := json.Marshal(payload)
-	if err := h.queue.EnqueueTask(ctx, taskType, payloadBytes, taskID); err != nil {
-		h.queue.MarkFailed(taskID, "入队失败: "+err.Error())
-		return "", err
-	}
-	return taskID, nil
-}
-
 func (h *Handler) listModels() []map[string]interface{} {
 	models := make([]map[string]interface{}, len(h.cfg.AIModels))
 	for i, id := range h.cfg.AIModels {
 		models[i] = map[string]interface{}{
 			"id":        id,
-			"provider":  "openai",
+			"provider":  h.cfg.AIProvider,
 			"label":     id,
 			"isDefault": id == h.cfg.AIDefaultModel,
 		}

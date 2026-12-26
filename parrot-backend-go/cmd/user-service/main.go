@@ -40,39 +40,36 @@ func main() {
 	db := initDB(cfg)
 	redisCache := cache.New(cfg.RedisURL)
 
-	impl := user_svc.NewImpl(db, redisCache, cfg.JWTSecret)
+	impl := user_svc.NewImplWithConfig(db, redisCache, cfg)
 
 	// 2.4 启动事件消费 Worker：监听 events 队列，消费其他服务发布的事件
 	// 配音导出完成、声音克隆完成、反馈收到等事件 → 幂等写 notifications
 	eventHandlers := event.NewEventHandlers(db)
 	eventWorker := event.StartEventWorker(cfg.RedisURL, eventHandlers)
 
-	// etcd 服务注册
-	registryAddr := cfg.EtcdAddr
-	if registryAddr == "" {
-		registryAddr = "127.0.0.1:2379"
-	}
-
-	r, err := registryetcd.NewEtcdRegistry([]string{registryAddr})
-	if err != nil {
-		log.Fatalf("etcd 注册中心初始化失败: %v", err)
-	}
-
 	addr := ":" + getEnv("USER_SERVICE_PORT", "8890")
 	_, port, _ := net.SplitHostPort(addr)
 
-	svr := userservice.NewServer(
-		impl,
+	opts := []server.Option{
 		server.WithServiceAddr(&net.TCPAddr{IP: net.ParseIP("0.0.0.0"), Port: parsePort(port)}),
-		server.WithRegistry(r),
 		server.WithSuite(tracing.NewServerSuite()),
-		server.WithServerBasicInfo(&rpcinfo.EndpointBasicInfo{
-			ServiceName: "parrot.user",
-		}),
-	)
+		server.WithServerBasicInfo(&rpcinfo.EndpointBasicInfo{ServiceName: "parrot.user"}),
+	}
+	if cfg.EtcdAddr != "" {
+		r, err := registryetcd.NewEtcdRegistry([]string{cfg.EtcdAddr})
+		if err != nil {
+			log.Fatalf("etcd 注册中心初始化失败: %v", err)
+		}
+		opts = append(opts, server.WithRegistry(r))
+		log.Printf("[user-service] 注册到 etcd (%s)", cfg.EtcdAddr)
+	} else {
+		log.Printf("[user-service] 直连模式，未启用 etcd 注册")
+	}
+
+	svr := userservice.NewServer(impl, opts...)
 
 	go func() {
-		log.Printf("[user-service] 启动，监听 %s，已注册到 etcd (%s)", addr, registryAddr)
+		log.Printf("[user-service] 启动，监听 %s", addr)
 		if err := svr.Run(); err != nil {
 			log.Fatalf("[user-service] 启动失败: %v", err)
 		}

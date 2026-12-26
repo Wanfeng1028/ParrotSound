@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"parrot-backend-go/internal/dto"
 	"parrot-backend-go/kitex_gen/dubbing"
 	"parrot-backend-go/kitex_gen/dubbing/dubbingservice"
 	"parrot-backend-go/pkg/response"
@@ -170,7 +171,11 @@ func (h *Handler) GetRecords(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	response.Paginated(c, resp.Items, resp.Total, int(resp.Page), int(resp.PageSize))
+	items := make([]map[string]interface{}, 0, len(resp.Items))
+	for _, job := range resp.Items {
+		items = append(items, dto.DubbingJob(job, userID))
+	}
+	response.Paginated(c, items, resp.Total, int(resp.Page), int(resp.PageSize))
 }
 
 // DeleteRecord DELETE /api/dubbing/records/:id
@@ -182,7 +187,7 @@ func (h *Handler) DeleteRecord(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	ok, err := h.client.DeleteRecord(ctx, &dubbing.DeleteRecordReq{
+	_, err = h.client.DeleteRecord(ctx, &dubbing.DeleteRecordReq{
 		UserID: int64(userID),
 		JobID:  int64(jobID),
 	})
@@ -190,10 +195,5 @@ func (h *Handler) DeleteRecord(ctx context.Context, c *app.RequestContext) {
 		response.Fail(c, 500, 500, "配音服务暂时不可用")
 		return
 	}
-	if !ok {
-		response.Fail400(c, "删除失败，记录不存在")
-		return
-	}
-
 	response.OK(c, nil, "记录已删除")
 }

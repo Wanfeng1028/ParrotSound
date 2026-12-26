@@ -49,8 +49,10 @@ func (r *Reaper) scan() {
 // DefaultTimeouts 返回默认的任务超时配置
 func DefaultTimeouts() map[string]time.Duration {
 	return map[string]time.Duration{
-		TypeDubbingDraft:   5 * time.Minute,
-		TypeDubbingPreview: 20 * time.Minute,
-		TypeDubbingExport:  20 * time.Minute,
+		TypeDubbingDraft:     5 * time.Minute,
+		TypeDubbingPreview:   20 * time.Minute,
+		TypeDubbingExport:    20 * time.Minute,
+		TypeTeachingScript:   5 * time.Minute,
+		TypeTeachingGenerate: 60 * time.Minute,
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"parrot-backend-go/internal/dto"
 	"parrot-backend-go/kitex_gen/user"
 	"parrot-backend-go/kitex_gen/user/userservice"
 	"parrot-backend-go/pkg/response"
@@ -43,10 +44,14 @@ func (h *Handler) SendCode(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
+	delivery := "smtp"
+	if resp.DevMode {
+		delivery = "development"
+	}
 	data := map[string]interface{}{
 		"email":     resp.Email,
 		"expiresAt": resp.ExpiresAt,
-		"delivery":  "development",
+		"delivery":  delivery,
 	}
 	if resp.DevMode {
 		data["code"] = resp.GetCode()
@@ -133,6 +138,8 @@ func (h *Handler) Login(ctx context.Context, c *app.RequestContext) {
 			response.Fail404(c, "用户不存在")
 		case strings.Contains(msg, "密码错误"):
 			response.Fail400(c, "密码错误")
+		case strings.Contains(msg, "账户已停用"):
+			response.Fail(c, 403, 403, "账户已停用")
 		default:
 			response.Fail(c, 500, 500, "用户服务暂时不可用")
 		}
@@ -167,6 +174,10 @@ func (h *Handler) SocialLogin(ctx context.Context, c *app.RequestContext) {
 	provider := strings.TrimSpace(strings.ToLower(req.Provider))
 	resp, err := h.client.SocialLogin(ctx, provider)
 	if err != nil {
+		if strings.Contains(err.Error(), "暂不支持该登录方式") {
+			response.Fail400(c, "暂不支持该登录方式")
+			return
+		}
 		response.Fail(c, 500, 500, "用户服务暂时不可用")
 		return
 	}
@@ -235,13 +246,5 @@ func (h *Handler) Me(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	response.OK(c, map[string]interface{}{
-		"id":        u.Id,
-		"email":     u.Email,
-		"username":  u.Username,
-		"phone":     u.Phone,
-		"age":       u.Age,
-		"gender":    u.Gender,
-		"avatarUrl": u.AvatarUrl,
-	})
+	response.OK(c, dto.SafeUser(u))
 }

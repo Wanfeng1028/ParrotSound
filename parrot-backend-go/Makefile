@@ -1,7 +1,6 @@
-.PHONY: all server dubbing-service build gen run-gateway run-dubbing docker-up docker-down tidy vet
+.PHONY: all server dubbing-service voice-service user-service build gen run-gateway run-dubbing run-voice run-user docker-up docker-down tidy vet test
 
-# 编译两个二进制
-build: server dubbing-service
+build: server dubbing-service voice-service user-service
 
 server:
 	go build -ldflags="-s -w" -o ./server ./cmd/server
@@ -9,27 +8,40 @@ server:
 dubbing-service:
 	go build -ldflags="-s -w" -o ./dubbing-service ./cmd/dubbing-service
 
-# Kitex 代码生成（需要先安装 thriftgo 和 kitex 工具）
+voice-service:
+	go build -ldflags="-s -w" -o ./voice-service ./cmd/voice-service
+
+user-service:
+	go build -ldflags="-s -w" -o ./user-service ./cmd/user-service
+
 gen:
+	kitex -module parrot-backend-go idl/user.thrift
+	kitex -module parrot-backend-go idl/voice.thrift
 	kitex -module parrot-backend-go idl/dubbing.thrift
 
-# 本地运行（需要先启动 PostgreSQL 和 Redis）
 run-gateway:
 	go run ./cmd/server
 
 run-dubbing:
 	go run ./cmd/dubbing-service
 
-# Docker Compose 一键启动全部服务
+run-voice:
+	go run ./cmd/voice-service
+
+run-user:
+	go run ./cmd/user-service
+
 docker-up:
-	docker-compose up -d --build
+	docker compose up -d --build
 
 docker-down:
-	docker-compose down
+	docker compose down
 
-# Go 工具
 tidy:
 	go mod tidy
 
 vet:
 	go vet ./...
+
+test:
+	go test ./...

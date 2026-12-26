@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"parrot-backend-go/internal/config"
+	"parrot-backend-go/internal/dto"
 	"parrot-backend-go/internal/model"
 	"parrot-backend-go/kitex_gen/user"
 	"parrot-backend-go/kitex_gen/user/userservice"
@@ -34,6 +35,7 @@ func NewHandler(db *gorm.DB, cfg *config.Config, vc voiceservice.Client, uc user
 
 // AdminClaims 管理员 JWT 载荷
 type AdminClaims struct {
+	Scope    string `json:"scope"`
 	AdminID  uint   `json:"adminId"`
 	Username string `json:"username"`
 	jwt.RegisteredClaims
@@ -101,6 +103,11 @@ func (h *Handler) Auth() app.HandlerFunc {
 		})
 		if err != nil || !parsed.Valid {
 			response.Fail401(c, "登录状态已过期")
+			c.Abort()
+			return
+		}
+		if claims.Scope != "" && claims.Scope != "admin" {
+			response.Fail(c, 403, 403, "无管理员权限")
 			c.Abort()
 			return
 		}
@@ -194,16 +201,77 @@ func (h *Handler) Stats(ctx context.Context, c *app.RequestContext) {
 	h.db.Model(&model.Job{}).Count(&jobCount)
 	h.db.Model(&model.Feedback{}).Count(&feedbackCount)
 
+	var teachingCount, interactionCount, notificationCount, adminCount int64
+	var audioJobs, teachingJobs, activeUsers int64
+	h.db.Model(&model.TeachingProject{}).Count(&teachingCount)
+	h.db.Model(&model.Interaction{}).Count(&interactionCount)
+	h.db.Model(&model.Notification{}).Count(&notificationCount)
+	h.db.Model(&model.Admin{}).Count(&adminCount)
+	h.db.Model(&model.Job{}).Where("type = ?", "audio").Count(&audioJobs)
+	h.db.Model(&model.Job{}).Where("type = ?", "teaching").Count(&teachingJobs)
+	if userCount > 0 {
+		activeUsers = userCount
+	}
+
+	ratioTotal := audioJobs + teachingJobs + voiceCount
+	if ratioTotal == 0 {
+		ratioTotal = 1
+	}
+
 	response.OK(c, map[string]interface{}{
 		"overview": map[string]interface{}{
-			"users":         userCount,
-			"voices":        voiceCount,
-			"jobs":          jobCount,
-			"feedbacks":     feedbackCount,
-			"publicVoices":  publicVoices,
-			"privateVoices": privateVoices,
+			"userCount":            userCount,
+			"activeUserCount":      activeUsers,
+			"bannedUserCount":      userCount - activeUsers,
+			"voiceCount":           voiceCount,
+			"publicVoiceCount":     publicVoices,
+			"privateVoiceCount":    privateVoices,
+			"jobCount":             jobCount,
+			"audioJobCount":        audioJobs,
+			"teachingJobCount":     teachingJobs,
+			"feedbackCount":        feedbackCount,
+			"teachingProjectCount": teachingCount,
+			"interactionCount":     interactionCount,
+			"notificationCount":    notificationCount,
+			"adminCount":           adminCount,
 		},
+		"moduleRatio": map[string]interface{}{
+			"dubbing":         audioJobs,
+			"teaching":        teachingJobs,
+			"clone":           voiceCount,
+			"dubbingPercent":  int(audioJobs * 100 / ratioTotal),
+			"teachingPercent": int(teachingJobs * 100 / ratioTotal),
+			"clonePercent":    int(voiceCount * 100 / ratioTotal),
+		},
+		"trend": h.buildTrend(7),
 	})
+}
+
+func (h *Handler) buildTrend(days int) []map[string]interface{} {
+	weekday := []string{"周日", "周一", "周二", "周三", "周四", "周五", "周六"}
+	today := time.Now()
+	today = time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, today.Location())
+	out := make([]map[string]interface{}, 0, days)
+	index := map[string]int{}
+	for i := days - 1; i >= 0; i-- {
+		day := today.AddDate(0, 0, -i)
+		key := day.Format("2006-01-02")
+		index[key] = len(out)
+		out = append(out, map[string]interface{}{
+			"date":  key,
+			"label": weekday[int(day.Weekday())],
+			"value": 0,
+		})
+	}
+	var jobs []model.Job
+	h.db.Select("created_at").Find(&jobs)
+	for _, job := range jobs {
+		key := job.CreatedAt.Format("2006-01-02")
+		if idx, ok := index[key]; ok {
+			out[idx]["value"] = out[idx]["value"].(int) + 1
+		}
+	}
+	return out
 }
 
 // System GET /api/admin/system
@@ -217,7 +285,7 @@ func (h *Handler) System(ctx context.Context, c *app.RequestContext) {
 	response.OK(c, map[string]interface{}{
 		"cacheMode":        "redis",
 		"mysqlMode":        "postgresql",
-		"aiConfigured":     h.cfg.AIAPIKey != "",
+		"aiConfigured":     h.cfg.AIConfigured(),
 		"queueConcurrency": h.cfg.QueueConcurrency,
 		"overview": map[string]interface{}{
 			"users":  userCount,
@@ -270,7 +338,7 @@ func (h *Handler) GetUser(ctx context.Context, c *app.RequestContext) {
 		response.Fail404(c, "用户不存在")
 		return
 	}
-	response.OK(c, u)
+	response.OK(c, dto.SafeUser(u))
 }
 
 // UpdateUser PUT /api/admin/users/:id
@@ -304,7 +372,7 @@ func (h *Handler) UpdateUser(ctx context.Context, c *app.RequestContext) {
 		response.Fail404(c, "用户不存在")
 		return
 	}
-	response.OK(c, updated, "用户已更新")
+	response.OK(c, dto.SafeUser(updated), "用户已更新")
 }
 
 // DeleteUser DELETE /api/admin/users/:id
@@ -336,7 +404,7 @@ func (h *Handler) ListVoices(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	response.Paginated(c, resp.GetItems(), resp.GetTotal(), page, pageSize)
+	response.Paginated(c, dto.VoiceModels(resp.GetItems()), resp.GetTotal(), page, pageSize)
 }
 
 // UpdateVoice PUT /api/admin/voices/:id
@@ -362,7 +430,7 @@ func (h *Handler) UpdateVoice(ctx context.Context, c *app.RequestContext) {
 		response.Fail404(c, "声音不存在")
 		return
 	}
-	response.OK(c, updated, "声音已更新")
+	response.OK(c, dto.VoiceModel(updated), "声音已更新")
 }
 
 // DeleteVoice DELETE /api/admin/voices/:id
@@ -498,6 +566,7 @@ func (h *Handler) Broadcast(ctx context.Context, c *app.RequestContext) {
 
 func (h *Handler) createAdminToken(admin *model.Admin) (string, error) {
 	claims := AdminClaims{
+		Scope:    "admin",
 		AdminID:  admin.ID,
 		Username: admin.Username,
 		RegisteredClaims: jwt.RegisteredClaims{

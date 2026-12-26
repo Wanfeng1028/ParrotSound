@@ -9,8 +9,11 @@ import (
 	"time"
 
 	"parrot-backend-go/internal/cache"
+	"parrot-backend-go/internal/config"
+	"parrot-backend-go/internal/mailer"
 	"parrot-backend-go/internal/model"
 	"parrot-backend-go/kitex_gen/user"
+	"parrot-backend-go/pkg/util"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/redis/go-redis/v9"
@@ -23,10 +26,25 @@ type Impl struct {
 	db        *gorm.DB
 	cache     *cache.Cache
 	jwtSecret string
+	smtp      mailer.Config
 }
 
 func NewImpl(db *gorm.DB, cache *cache.Cache, jwtSecret string) *Impl {
 	return &Impl{db: db, cache: cache, jwtSecret: jwtSecret}
+}
+
+// NewImplWithConfig 带 SMTP 等完整配置的构造函数
+func NewImplWithConfig(db *gorm.DB, cache *cache.Cache, cfg *config.Config) *Impl {
+	impl := NewImpl(db, cache, cfg.JWTSecret)
+	impl.smtp = mailer.Config{
+		Host:   cfg.SMTPHost,
+		Port:   cfg.SMTPPort,
+		Secure: cfg.SMTPSecure,
+		User:   cfg.SMTPUser,
+		Pass:   cfg.SMTPPass,
+		From:   cfg.SMTPFrom,
+	}
+	return impl
 }
 
 // ===== 认证 =====
@@ -40,12 +58,24 @@ func (s *Impl) SendCode(ctx context.Context, email string) (*user.SendCodeResp, 
 		return nil, err
 	}
 
-	return &user.SendCodeResp{
+	devMode := s.smtp.Host == ""
+	if !devMode {
+		body := fmt.Sprintf("您的鹦音坊验证码是 %s，5 分钟内有效。如非本人操作请忽略。", code)
+		if err := mailer.Send(s.smtp, email, "鹦音坊验证码", body); err != nil {
+			// SMTP 失败时回退开发模式，避免注册闭环中断
+			devMode = true
+		}
+	}
+
+	resp := &user.SendCodeResp{
 		Email:     email,
 		ExpiresAt: expiresAt.Format(time.RFC3339),
-		DevMode:   true,
-		Code:      &code,
-	}, nil
+		DevMode:   devMode,
+	}
+	if devMode {
+		resp.Code = &code
+	}
+	return resp, nil
 }
 
 // Register 注册
@@ -67,10 +97,13 @@ func (s *Impl) Register(ctx context.Context, req *user.RegisterReq) (*user.AuthR
 	}
 
 	u := &model.User{
-		Email:        req.Email,
-		Username:     req.Username,
-		PasswordHash: string(hash),
-		Gender:       "未设置",
+		Email:           req.Email,
+		Username:        req.Username,
+		PasswordHash:    string(hash),
+		Gender:          "未设置",
+		Role:            "user",
+		Status:          "active",
+		SecurityAnswers: []byte(`{"q1":"","q2":"","q3":""}`),
 	}
 	if err := s.db.Create(u).Error; err != nil {
 		return nil, err
@@ -90,6 +123,10 @@ func (s *Impl) Login(ctx context.Context, req *user.LoginReq) (*user.AuthResp, e
 	var u model.User
 	if err := s.db.Where("email = ?", req.Email).First(&u).Error; err != nil {
 		return nil, errors.New("用户不存在")
+	}
+
+	if u.Status == "disabled" || u.Status == "banned" {
+		return nil, errors.New("账户已停用")
 	}
 
 	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(req.Password)); err != nil {
@@ -125,10 +162,13 @@ func (s *Impl) SocialLogin(ctx context.Context, provider string) (*user.AuthResp
 		}
 		hash, _ := bcrypt.GenerateFromPassword([]byte(fmt.Sprintf("social-%s-%d", provider, time.Now().Unix())), 10)
 		u = model.User{
-			Email:        profile.Email,
-			Username:     profile.Username,
-			PasswordHash: string(hash),
-			Gender:       "未设置",
+			Email:           profile.Email,
+			Username:        profile.Username,
+			PasswordHash:    string(hash),
+			Gender:          "未设置",
+			Role:            "user",
+			Status:          "active",
+			SecurityAnswers: []byte(`{"q1":"","q2":"","q3":""}`),
 		}
 		if err := s.db.Create(&u).Error; err != nil {
 			return nil, err
@@ -169,7 +209,7 @@ func (s *Impl) ResetPassword(ctx context.Context, req *user.ResetPasswordReq) (b
 func (s *Impl) GetUserByID(ctx context.Context, id int64) (*user.User, error) {
 	var u model.User
 	if err := s.db.First(&u, id).Error; err != nil {
-		return nil, gorm.ErrRecordNotFound
+		return nil, errors.New("用户不存在")
 	}
 	return modelToThrift(&u), nil
 }
@@ -233,6 +273,24 @@ func (s *Impl) UpdatePassword(ctx context.Context, req *user.UpdatePasswordReq) 
 		return false, gorm.ErrRecordNotFound
 	}
 
+	answers := map[string]string{}
+	if len(u.SecurityAnswers) > 0 {
+		_ = json.Unmarshal(u.SecurityAnswers, &answers)
+	}
+	q1, q2, q3 := "", "", ""
+	if req.Q1 != nil {
+		q1 = *req.Q1
+	}
+	if req.Q2 != nil {
+		q2 = *req.Q2
+	}
+	if req.Q3 != nil {
+		q3 = *req.Q3
+	}
+	if answers["q1"] != q1 || answers["q2"] != q2 || answers["q3"] != q3 {
+		return false, errors.New("密保答案不匹配")
+	}
+
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), 10)
 	if err != nil {
 		return false, err
@@ -284,10 +342,14 @@ func (s *Impl) CreateNotification(ctx context.Context, req *user.CreateNotificat
 		Type:    req.Type,
 		Title:   req.Title,
 		Desc:    req.Desc,
-		EventID: req.EventId,
+		EventID: model.EventIDPtr(req.EventId),
 	}
-	result := s.db.Where("event_id = ?", notif.EventID).FirstOrCreate(notif)
-	return result.RowsAffected > 0, nil
+	if req.EventId == "" {
+		result := s.db.Create(notif)
+		return result.RowsAffected > 0, result.Error
+	}
+	result := s.db.Where("event_id = ?", req.EventId).FirstOrCreate(notif)
+	return result.RowsAffected > 0, result.Error
 }
 
 // ===== 互动 =====
@@ -326,8 +388,10 @@ func (s *Impl) CreateInteraction(ctx context.Context, req *user.CreateInteractio
 		VoiceID: uint(req.VoiceId),
 		Type:    req.Type,
 	}
-	result := s.db.Create(interaction)
-	return result.RowsAffected > 0, result.Error
+	result := s.db.Where("user_id = ? AND actor_id = ? AND voice_id = ? AND type = ?",
+		interaction.UserID, interaction.ActorID, interaction.VoiceID, interaction.Type).
+		FirstOrCreate(interaction)
+	return result.RowsAffected > 0 || result.Error == nil, result.Error
 }
 
 // ===== 管理后台 =====
@@ -345,8 +409,7 @@ func (s *Impl) AdminListUsers(ctx context.Context, req *user.AdminListUsersReq) 
 
 	query := s.db.Model(&model.User{})
 	if req.Search != "" {
-		like := "%" + req.Search + "%"
-		query = query.Where("username ILIKE ? OR email ILIKE ?", like, like)
+		query = util.ApplySearch(s.db, query, req.Search, "username", "email", "phone")
 	}
 	if req.Status != "" {
 		query = query.Where("status = ?", req.Status)
@@ -408,8 +471,16 @@ func (s *Impl) AdminUpdateUser(ctx context.Context, req *user.AdminUpdateUserReq
 
 // AdminDeleteUser 管理员删除用户
 func (s *Impl) AdminDeleteUser(ctx context.Context, id int64) (bool, error) {
-	result := s.db.Delete(&model.User{}, id)
-	return result.RowsAffected > 0, nil
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("user_id = ? OR actor_id = ?", id, id).Delete(&model.Interaction{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("user_id = ?", id).Delete(&model.Notification{}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&model.User{}, id).Error
+	})
+	return err == nil, err
 }
 
 // AdminBroadcast 广播通知
@@ -428,7 +499,7 @@ func (s *Impl) AdminBroadcast(ctx context.Context, req *user.BroadcastReq) (int3
 			Type:    notifType,
 			Title:   req.Title,
 			Desc:    req.Desc,
-			EventID: fmt.Sprintf("broadcast-%d-%d", time.Now().UnixNano(), i),
+			EventID: model.EventIDPtr(fmt.Sprintf("broadcast-%d-%d", time.Now().UnixNano(), i)),
 		}
 		s.db.Create(notif)
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 
+	"parrot-backend-go/internal/config"
 	"parrot-backend-go/internal/model"
 
 	"github.com/hibiken/asynq"
@@ -28,6 +29,7 @@ func (h *EventHandlers) Register(mux *asynq.ServeMux) {
 	mux.HandleFunc(EventDubbingExportDone, h.handleDubbingExportDone)
 	mux.HandleFunc(EventVoiceCloneCompleted, h.handleVoiceCloneCompleted)
 	mux.HandleFunc(EventFeedbackReceived, h.handleFeedbackReceived)
+	mux.HandleFunc(EventTeachingGenerateDone, h.handleTeachingGenerateDone)
 }
 
 // handleDubbingExportDone 配音导出完成 → 写通知
@@ -42,7 +44,7 @@ func (h *EventHandlers) handleDubbingExportDone(ctx context.Context, t *asynq.Ta
 		Type:    "info",
 		Title:   "音频导出完成",
 		Desc:    fmt.Sprintf("作品「%s」已进入音频记录。", e.Title),
-		EventID: t.ResultWriter().TaskID(),
+		EventID: model.EventIDPtr(t.ResultWriter().TaskID()),
 	}
 	return h.createNotification(notif)
 }
@@ -59,7 +61,7 @@ func (h *EventHandlers) handleVoiceCloneCompleted(ctx context.Context, t *asynq.
 		Type:    "info",
 		Title:   "声音模型创建成功",
 		Desc:    fmt.Sprintf("模型「%s」已加入你的声音库。", e.Name),
-		EventID: t.ResultWriter().TaskID(),
+		EventID: model.EventIDPtr(t.ResultWriter().TaskID()),
 	}
 	return h.createNotification(notif)
 }
@@ -76,21 +78,40 @@ func (h *EventHandlers) handleFeedbackReceived(ctx context.Context, t *asynq.Tas
 		Type:    "system",
 		Title:   "反馈已收到",
 		Desc:    "感谢你的建议，我们会持续优化产品体验。",
-		EventID: t.ResultWriter().TaskID(),
+		EventID: model.EventIDPtr(t.ResultWriter().TaskID()),
+	}
+	return h.createNotification(notif)
+}
+
+func (h *EventHandlers) handleTeachingGenerateDone(ctx context.Context, t *asynq.Task) error {
+	var e TeachingGenerateDoneEvent
+	if err := json.Unmarshal(t.Payload(), &e); err != nil {
+		log.Printf("[event] %s payload 解析失败: %v", EventTeachingGenerateDone, err)
+		return nil
+	}
+	notif := &model.Notification{
+		UserID:  e.UserID,
+		Type:    "info",
+		Title:   "教学任务已完成",
+		Desc:    fmt.Sprintf("项目「%s」已生成并进入历史记录。", e.Title),
+		EventID: model.EventIDPtr(t.ResultWriter().TaskID()),
 	}
 	return h.createNotification(notif)
 }
 
 // createNotification 幂等写通知：用 event_id 唯一键 + FirstOrCreate 防重复消费
 func (h *EventHandlers) createNotification(notif *model.Notification) error {
-	return h.db.Where("event_id = ?", notif.EventID).FirstOrCreate(notif).Error
+	if notif.EventID == nil {
+		return h.db.Create(notif).Error
+	}
+	return h.db.Where("event_id = ?", *notif.EventID).FirstOrCreate(notif).Error
 }
 
 // StartEventWorker 启动事件消费 Worker（在 user-service 内运行）
 // 独立消费 events 队列，与任务队列隔离
 func StartEventWorker(redisURL string, handlers *EventHandlers) *asynq.Server {
 	srv := asynq.NewServer(
-		asynq.RedisClientOpt{Addr: redisURL},
+		asynq.RedisClientOpt{Addr: config.RedisAddr(redisURL)},
 		asynq.Config{
 			Concurrency: 5,
 			Queues: map[string]int{
