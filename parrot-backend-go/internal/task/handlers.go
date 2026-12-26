@@ -9,6 +9,7 @@ import (
 	"parrot-backend-go/internal/ai"
 	"parrot-backend-go/internal/event"
 	"parrot-backend-go/internal/model"
+	"parrot-backend-go/internal/voiceaccess"
 
 	"github.com/hibiken/asynq"
 	"gorm.io/datatypes"
@@ -224,12 +225,14 @@ func (h *Handlers) HandleTeachingGenerate(ctx context.Context, t *asynq.Task) er
 	audioURL := "/api/media/demo-audio"
 	voiceName := ""
 	if payload.VoiceID != nil && *payload.VoiceID > 0 {
-		var voice model.Voice
-		if err := h.db.First(&voice, *payload.VoiceID).Error; err == nil {
-			voiceName = voice.Name
-			if voice.SampleAudioURL != "" {
-				audioURL = voice.SampleAudioURL
-			}
+		voice, err := voiceaccess.LoadAccessible(h.db, *payload.VoiceID, payload.UserID)
+		if err != nil {
+			h.queue.MarkFailed(taskID, "请选择有效的音色")
+			return nil
+		}
+		voiceName = voice.Name
+		if voice.SampleAudioURL != "" {
+			audioURL = voice.SampleAudioURL
 		}
 	}
 

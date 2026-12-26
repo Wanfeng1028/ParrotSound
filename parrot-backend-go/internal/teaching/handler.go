@@ -9,6 +9,7 @@ import (
 	"parrot-backend-go/internal/config"
 	"parrot-backend-go/internal/model"
 	"parrot-backend-go/internal/task"
+	"parrot-backend-go/internal/voiceaccess"
 	"parrot-backend-go/pkg/response"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -192,6 +193,13 @@ func (h *Handler) Generate(ctx context.Context, c *app.RequestContext) {
 	if title == "" || script == "" {
 		response.Fail400(c, "请先保存项目并填写讲稿")
 		return
+	}
+
+	if req.VoiceID != nil && *req.VoiceID > 0 {
+		if _, err := voiceaccess.LoadAccessible(h.db, *req.VoiceID, userID); err != nil {
+			response.Fail404(c, "请选择有效的音色")
+			return
+		}
 	}
 
 	payload := task.TeachingGeneratePayload{

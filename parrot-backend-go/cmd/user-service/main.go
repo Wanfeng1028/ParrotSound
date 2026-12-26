@@ -9,6 +9,7 @@ import (
 
 	"parrot-backend-go/internal/cache"
 	"parrot-backend-go/internal/config"
+	"parrot-backend-go/internal/database"
 	"parrot-backend-go/internal/event"
 	"parrot-backend-go/internal/model"
 	"parrot-backend-go/internal/otel"
@@ -95,6 +96,9 @@ func initDB(cfg *config.Config) *gorm.DB {
 	sqlDB.SetMaxIdleConns(5)
 
 	// 确保本服务独占的表存在（独立部署时网关可能未启动）
+	if err := database.DeduplicateInteractions(db); err != nil {
+		log.Fatalf("[user-service] 互动去重失败: %v", err)
+	}
 	if err := db.AutoMigrate(
 		&model.User{},
 		&model.Notification{},

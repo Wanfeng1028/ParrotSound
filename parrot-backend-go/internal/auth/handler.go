@@ -40,6 +40,10 @@ func (h *Handler) SendCode(ctx context.Context, c *app.RequestContext) {
 
 	resp, err := h.client.SendCode(ctx, email)
 	if err != nil {
+		if strings.Contains(err.Error(), "验证码发送失败") {
+			response.Fail(c, 500, 500, "验证码发送失败")
+			return
+		}
 		response.Fail(c, 500, 500, "用户服务暂时不可用")
 		return
 	}

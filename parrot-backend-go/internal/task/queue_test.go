@@ -100,6 +100,44 @@ func TestTeachingGenerateCreatesJobAndOutbox(t *testing.T) {
 	t.Fatalf("teaching task not completed: %+v", got)
 }
 
+func TestTeachingGenerateRejectsPrivateVoiceOfAnotherUser(t *testing.T) {
+	db := testutil.OpenDB(t)
+	_, redisURL, _ := testutil.OpenRedis(t)
+	q := NewQueue(db, redisURL)
+	defer q.Close()
+	h := NewHandlers(q, ai.New("http://example.invalid", "", "gpt"), db)
+	srv := StartWorkerWithOptions(redisURL, 2, h, TeachingWorkerOptions())
+	defer srv.Shutdown()
+
+	private := model.Voice{UserID: 99, Name: "别人的私有音色", Visibility: "private", SampleAudioURL: "/uploads/secret.wav"}
+	if err := db.Create(&private).Error; err != nil {
+		t.Fatal(err)
+	}
+	voiceID := private.ID
+	id, err := q.Submit(context.Background(), TypeTeachingGenerate, 4, TeachingGeneratePayload{
+		UserID: 4, Title: "越权课件", Script: "大家好", VoiceID: &voiceID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err := q.GetTask(id, 4)
+		if err == nil && got.Status == "failed" {
+			var jobs int64
+			db.Model(&model.Job{}).Where("user_id = ?", 4).Count(&jobs)
+			if jobs != 0 {
+				t.Fatalf("private voice leaked into jobs: %d", jobs)
+			}
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	got, _ := q.GetTask(id, 4)
+	t.Fatalf("expected failed task, got %+v", got)
+}
+
 func TestReaperMarksTimedOutRunningTasks(t *testing.T) {
 	db := testutil.OpenDB(t)
 	task := model.Task{ID: "t-reap", Type: TypeDubbingDraft, UserID: 1, Status: "running", Progress: 15}

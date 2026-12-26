@@ -209,9 +209,9 @@ func (h *Handler) Stats(ctx context.Context, c *app.RequestContext) {
 	h.db.Model(&model.Admin{}).Count(&adminCount)
 	h.db.Model(&model.Job{}).Where("type = ?", "audio").Count(&audioJobs)
 	h.db.Model(&model.Job{}).Where("type = ?", "teaching").Count(&teachingJobs)
-	if userCount > 0 {
-		activeUsers = userCount
-	}
+	h.db.Model(&model.User{}).Where("status = ? OR status = ? OR status IS NULL", "active", "").Count(&activeUsers)
+	var bannedUsers int64
+	h.db.Model(&model.User{}).Where("status IN ?", []string{"banned", "disabled"}).Count(&bannedUsers)
 
 	ratioTotal := audioJobs + teachingJobs + voiceCount
 	if ratioTotal == 0 {
@@ -222,7 +222,7 @@ func (h *Handler) Stats(ctx context.Context, c *app.RequestContext) {
 		"overview": map[string]interface{}{
 			"userCount":            userCount,
 			"activeUserCount":      activeUsers,
-			"bannedUserCount":      userCount - activeUsers,
+			"bannedUserCount":      bannedUsers,
 			"voiceCount":           voiceCount,
 			"publicVoiceCount":     publicVoices,
 			"privateVoiceCount":    privateVoices,

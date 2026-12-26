@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"parrot-backend-go/internal/config"
+	"parrot-backend-go/internal/model"
 	"parrot-backend-go/internal/task"
 	"parrot-backend-go/internal/testutil"
 
@@ -61,5 +62,32 @@ func TestSaveAndListProjects(t *testing.T) {
 		ut.Header{Key: "Content-Type", Value: "application/json"})
 	if w.Code != 200 {
 		t.Fatalf("generate %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestGenerateRejectsForeignPrivateVoice(t *testing.T) {
+	db := testutil.OpenDB(t)
+	_, redisURL, _ := testutil.OpenRedis(t)
+	q := task.NewQueue(db, redisURL)
+	defer q.Close()
+	cfg := &config.Config{AIModels: []string{"gpt-4o-mini"}, AIDefaultModel: "gpt-4o-mini"}
+	hnd := NewHandler(db, q, cfg)
+
+	voice := model.Voice{UserID: 99, Name: "私有", Visibility: "private", SampleAudioURL: "/uploads/secret.wav"}
+	if err := db.Create(&voice).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	h := server.New()
+	h.POST("/generate", func(ctx context.Context, c *app.RequestContext) {
+		c.Set("userID", uint(7))
+		hnd.Generate(ctx, c)
+	})
+
+	body, _ := json.Marshal(map[string]interface{}{"title": "课件", "script": "讲稿", "voiceId": voice.ID})
+	w := ut.PerformRequest(h.Engine, "POST", "/generate", &ut.Body{Body: bytes.NewReader(body), Len: len(body)},
+		ut.Header{Key: "Content-Type", Value: "application/json"})
+	if w.Code != 404 {
+		t.Fatalf("expected 404, got %d %s", w.Code, w.Body.String())
 	}
 }

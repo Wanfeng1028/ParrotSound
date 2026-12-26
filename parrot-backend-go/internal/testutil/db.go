@@ -22,6 +22,9 @@ func OpenDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
+	if err := database.DeduplicateInteractions(db); err != nil {
+		t.Fatalf("dedupe: %v", err)
+	}
 	if err := db.AutoMigrate(
 		&model.User{},
 		&model.Task{},

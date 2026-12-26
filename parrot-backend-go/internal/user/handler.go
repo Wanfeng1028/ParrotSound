@@ -163,18 +163,20 @@ func (h *Handler) GetHistory(ctx context.Context, c *app.RequestContext) {
 
 	if h.voiceClient != nil && (historyType == "all" || historyType == "voice") {
 		voices, err := h.voiceClient.ListByUser(ctx, int64(userID))
-		if err == nil {
-			for _, v := range voices {
-				if v == nil {
-					continue
-				}
-				items = append(items, historyItem{
-					ID:     "voice-" + strconv.Itoa(int(v.Id)),
-					ItemID: uint(v.Id), Type: "voice", Title: v.Name,
-					Date:  v.CreatedAt,
-					Cover: v.CoverUrl, Status: v.Visibility, AudioURL: v.SampleAudioUrl,
-				})
+		if err != nil {
+			response.Fail(c, 500, 500, "声音服务暂时不可用")
+			return
+		}
+		for _, v := range voices {
+			if v == nil {
+				continue
 			}
+			items = append(items, historyItem{
+				ID:     "voice-" + strconv.Itoa(int(v.Id)),
+				ItemID: uint(v.Id), Type: "voice", Title: v.Name,
+				Date:  v.CreatedAt,
+				Cover: v.CoverUrl, Status: v.Visibility, AudioURL: v.SampleAudioUrl,
+			})
 		}
 	}
 

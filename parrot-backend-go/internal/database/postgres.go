@@ -55,6 +55,9 @@ func MigrateAll(db *gorm.DB) error {
 	if db.Dialector.Name() == "postgres" {
 		_ = db.Exec("CREATE EXTENSION IF NOT EXISTS pg_trgm").Error
 	}
+	if err := DeduplicateInteractions(db); err != nil {
+		return err
+	}
 	if err := db.AutoMigrate(
 		&model.User{},
 		&model.Task{},

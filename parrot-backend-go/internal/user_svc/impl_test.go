@@ -108,3 +108,23 @@ func TestUpdatePasswordSecurityAnswers(t *testing.T) {
 		t.Fatal("expected security answer mismatch")
 	}
 }
+
+func TestSendCodeSMTPFailureDoesNotLeakOTP(t *testing.T) {
+	db := testutil.OpenDB(t)
+	c, _, _ := testutil.OpenRedis(t)
+	svc := NewImpl(db, c, "test-secret")
+	svc.smtp.Host = "127.0.0.1"
+	svc.smtp.Port = 1
+	svc.smtp.From = "noreply@example.com"
+
+	resp, err := svc.SendCode(context.Background(), "reset@example.com")
+	if err == nil {
+		t.Fatal("expected SMTP failure")
+	}
+	if resp != nil && resp.Code != nil {
+		t.Fatal("OTP must not be returned when SMTP delivery fails")
+	}
+	if _, cacheErr := c.Get(context.Background(), codeKey("reset@example.com")); cacheErr == nil {
+		t.Fatal("failed send should not leave a usable code in cache")
+	}
+}

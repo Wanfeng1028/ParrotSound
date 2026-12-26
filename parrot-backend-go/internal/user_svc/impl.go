@@ -62,8 +62,9 @@ func (s *Impl) SendCode(ctx context.Context, email string) (*user.SendCodeResp, 
 	if !devMode {
 		body := fmt.Sprintf("您的鹦音坊验证码是 %s，5 分钟内有效。如非本人操作请忽略。", code)
 		if err := mailer.Send(s.smtp, email, "鹦音坊验证码", body); err != nil {
-			// SMTP 失败时回退开发模式，避免注册闭环中断
-			devMode = true
+			// SMTP 已配置时发送失败必须失败关闭，禁止把验证码回传给调用方
+			_ = s.cache.Del(ctx, codeKey(email))
+			return nil, fmt.Errorf("验证码发送失败: %w", err)
 		}
 	}
 
