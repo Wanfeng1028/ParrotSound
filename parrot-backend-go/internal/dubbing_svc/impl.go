@@ -12,6 +12,7 @@ import (
 	"parrot-backend-go/kitex_gen/dubbing"
 	"parrot-backend-go/kitex_gen/voice"
 	"parrot-backend-go/kitex_gen/voice/voiceservice"
+	"parrot-backend-go/pkg/util"
 
 	"gorm.io/gorm"
 )
@@ -83,7 +84,7 @@ func (s *Impl) listModels() []*dubbing.Model {
 	for i, id := range s.cfg.AIModels {
 		models[i] = &dubbing.Model{
 			Id:        id,
-			Provider:  "openai",
+			Provider:  s.cfg.AIProvider,
 			Label:     id,
 			IsDefault: id == s.cfg.AIDefaultModel,
 		}
@@ -165,8 +166,7 @@ func (s *Impl) GetRecords(ctx context.Context, req *dubbing.GetRecordsReq) (*dub
 
 	query := s.db.Model(&model.Job{}).Where("user_id = ? AND type = ?", req.UserID, "audio")
 	if req.Search != "" {
-		like := "%" + req.Search + "%"
-		query = query.Where("title ILIKE ? OR text ILIKE ?", like, like)
+		query = util.ApplySearch(s.db, query, req.Search, "title", "text")
 	}
 
 	var total int64

@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 
+	"parrot-backend-go/internal/config"
+	"parrot-backend-go/internal/dto"
 	"parrot-backend-go/kitex_gen/user"
 	"parrot-backend-go/kitex_gen/user/userservice"
 	"parrot-backend-go/kitex_gen/voice"
@@ -16,14 +18,14 @@ import (
 )
 
 // Handler 网关侧声音 HTTP 处理器
-// 阶段 2.3：通过 Kitex RPC 调用 voice-service 和 user-service
 type Handler struct {
 	voiceClient voiceservice.Client
 	userClient  userservice.Client
+	cfg         *config.Config
 }
 
-func NewHandler(vc voiceservice.Client, uc userservice.Client) *Handler {
-	return &Handler{voiceClient: vc, userClient: uc}
+func NewHandler(vc voiceservice.Client, uc userservice.Client, cfg *config.Config) *Handler {
+	return &Handler{voiceClient: vc, userClient: uc, cfg: cfg}
 }
 
 // Library GET /api/voices/library（公开）
@@ -40,7 +42,6 @@ func (h *Handler) Library(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	// 批量查作者信息
 	userIDSet := map[int64]bool{}
 	for _, v := range voices {
 		userIDSet[v.UserId] = true
@@ -58,27 +59,18 @@ func (h *Handler) Library(ctx context.Context, c *app.RequestContext) {
 		}
 	}
 
-	result := make([]map[string]interface{}, len(voices))
-	for i, v := range voices {
+	result := make([]map[string]interface{}, 0, len(voices))
+	for _, v := range voices {
+		item := dto.VoiceModel(v)
 		authorName := "未知用户"
 		authorAvatar := ""
 		if u, ok := userMap[v.UserId]; ok && u != nil {
 			authorName = u.Username
 			authorAvatar = u.AvatarUrl
 		}
-		result[i] = map[string]interface{}{
-			"id":             v.Id,
-			"userId":         v.UserId,
-			"name":           v.Name,
-			"description":    v.Description,
-			"tag":            v.Tag,
-			"language":       v.Language,
-			"coverUrl":       v.CoverUrl,
-			"sampleAudioUrl": v.SampleAudioUrl,
-			"authorName":     authorName,
-			"authorAvatar":   authorAvatar,
-			"createdAt":      v.CreatedAt,
-		}
+		item["authorName"] = authorName
+		item["authorAvatar"] = authorAvatar
+		result = append(result, item)
 	}
 	response.OK(c, result)
 }
@@ -91,7 +83,7 @@ func (h *Handler) My(ctx context.Context, c *app.RequestContext) {
 		response.Fail(c, 500, 500, "声音服务暂时不可用")
 		return
 	}
-	response.OK(c, voices)
+	response.OK(c, dto.VoiceModels(voices))
 }
 
 // Create POST /api/voices（multipart/form-data）
@@ -103,17 +95,20 @@ func (h *Handler) Create(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
+	uploadDir := "./uploads"
+	if h.cfg != nil && h.cfg.UploadDir != "" {
+		uploadDir = h.cfg.UploadDir
+	}
+
 	var coverURL, sampleAudioURL string
 	if cover, err := c.FormFile("cover"); err == nil {
-		filename := "voice_cover_" + strconv.Itoa(int(userID)) + "_" + cover.Filename
-		if err := util.SaveUploadedFile(cover, "uploads/"+filename); err == nil {
-			coverURL = "/uploads/" + filename
+		if url, err := util.SaveUpload(cover, uploadDir); err == nil {
+			coverURL = url
 		}
 	}
 	if sample, err := c.FormFile("sample"); err == nil {
-		filename := "voice_sample_" + strconv.Itoa(int(userID)) + "_" + sample.Filename
-		if err := util.SaveUploadedFile(sample, "uploads/"+filename); err == nil {
-			sampleAudioURL = "/uploads/" + filename
+		if url, err := util.SaveUpload(sample, uploadDir); err == nil {
+			sampleAudioURL = url
 		}
 	}
 
@@ -132,17 +127,7 @@ func (h *Handler) Create(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	// 发通知（通过 user-service RPC）
-	eventID := "voice-create-" + strconv.Itoa(int(v.Id))
-	h.userClient.CreateNotification(ctx, &user.CreateNotificationReq{
-		UserId:  int64(userID),
-		Type:    "info",
-		Title:   "声音模型创建成功",
-		Desc:    "模型「" + name + "」已加入你的声音库。",
-		EventId: eventID,
-	})
-
-	response.OK(c, v, "声音模型已创建")
+	response.OK(c, dto.VoiceModel(v), "声音模型已创建")
 }
 
 // UpdateVisibility PATCH /api/voices/:id/visibility
@@ -166,6 +151,14 @@ func (h *Handler) UpdateVisibility(ctx context.Context, c *app.RequestContext) {
 	if err != nil || !ok {
 		response.Fail404(c, "声音模型不存在")
 		return
+	}
+
+	voices, _ := h.voiceClient.ListByUser(ctx, int64(userID))
+	for _, v := range voices {
+		if v != nil && uint64(v.Id) == voiceID {
+			response.OK(c, dto.VoiceModel(v), "可见性已更新")
+			return
+		}
 	}
 	response.OK(c, nil, "可见性已更新")
 }

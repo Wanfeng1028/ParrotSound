@@ -6,8 +6,10 @@ import (
 	"strings"
 
 	"parrot-backend-go/internal/ai"
+	"parrot-backend-go/internal/event"
 	"parrot-backend-go/internal/model"
 	"parrot-backend-go/kitex_gen/voice"
+	"parrot-backend-go/pkg/util"
 
 	"gorm.io/gorm"
 )
@@ -26,8 +28,7 @@ func NewImpl(db *gorm.DB, ai *ai.Client) *Impl {
 func (s *Impl) ListPublic(ctx context.Context, req *voice.ListPublicReq) ([]*voice.Voice, error) {
 	query := s.db.Model(&model.Voice{}).Where("visibility = ?", "public")
 	if req.Search != "" {
-		like := "%" + req.Search + "%"
-		query = query.Where("name ILIKE ? OR tag ILIKE ?", like, like)
+		query = util.ApplySearch(s.db, query, req.Search, "name", "tag", "description")
 	}
 	if req.Filter != "all" && req.Filter != "" {
 		query = query.Where("tag = ?", req.Filter)
@@ -85,7 +86,17 @@ func (s *Impl) Create(ctx context.Context, req *voice.CreateVoiceReq) (*voice.Vo
 		v.SampleAudioURL = "/api/media/demo-audio"
 	}
 
-	if err := s.db.Create(v).Error; err != nil {
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(v).Error; err != nil {
+			return err
+		}
+		return event.AppendToOutbox(tx, event.EventVoiceCloneCompleted, event.VoiceCloneCompletedEvent{
+			UserID:  v.UserID,
+			VoiceID: v.ID,
+			Name:    v.Name,
+		})
+	})
+	if err != nil {
 		return nil, fmt.Errorf("创建失败")
 	}
 	return modelToThrift(v), nil
@@ -150,6 +161,10 @@ func (s *Impl) IncrementStat(ctx context.Context, req *voice.IncrementStatReq) (
 	var v model.Voice
 	if err := s.db.First(&v, req.Id).Error; err != nil {
 		return nil, fmt.Errorf("声音不存在")
+	}
+	allowed := map[string]bool{"play_count": true, "like_count": true, "favorite_count": true, "use_count": true}
+	if !allowed[req.Field] {
+		return nil, fmt.Errorf("无效的统计字段")
 	}
 	s.db.Model(&v).Update(req.Field, gorm.Expr(req.Field+" + 1"))
 	s.db.First(&v, req.Id)

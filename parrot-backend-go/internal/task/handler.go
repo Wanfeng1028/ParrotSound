@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"parrot-backend-go/pkg/response"
+	"parrot-backend-go/pkg/util"
 
 	"github.com/cloudwego/hertz/pkg/app"
 )
@@ -32,9 +33,16 @@ func (h *TaskHandler) GetTask(ctx context.Context, c *app.RequestContext) {
 		"taskId":    task.ID,
 		"status":    task.Status,
 		"progress":  task.Progress,
-		"result":    task.Result,
-		"error":     task.Error,
+		"result":    util.DecodeJSON(task.Result),
+		"error":     emptyToNil(task.Error),
 		"type":      task.Type,
 		"updatedAt": task.UpdatedAt,
 	})
+}
+
+func emptyToNil(s string) interface{} {
+	if s == "" {
+		return nil
+	}
+	return s
 }

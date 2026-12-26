@@ -50,7 +50,7 @@ func main() {
 	defer taskQueue.Close()
 
 	taskHandlers := task.NewHandlers(taskQueue, aiClient, db)
-	task.StartWorker(cfg.RedisURL, cfg.QueueConcurrency, taskHandlers)
+	task.StartWorkerWithOptions(cfg.RedisURL, cfg.QueueConcurrency, taskHandlers, task.DubbingWorkerOptions())
 
 	reaper := task.NewReaper(db, task.DefaultTimeouts())
 	reaper.Start()
@@ -71,34 +71,29 @@ func main() {
 	// 4. 创建 DubbingService 实现并注册 Kitex 服务
 	impl := dubbing_svc.NewImpl(db, taskQueue, aiClient, cfg, voiceClient)
 
-	// 5. etcd 服务注册
-	registryAddr := cfg.EtcdAddr
-	if registryAddr == "" {
-		registryAddr = "127.0.0.1:2379"
-	}
-
-	r, err := registryetcd.NewEtcdRegistry([]string{registryAddr})
-	if err != nil {
-		log.Fatalf("etcd 注册中心初始化失败: %v", err)
-	}
-
-	// 本服务监听地址
 	addr := ":" + getEnv("DUBBING_SERVICE_PORT", "8888")
 	_, port, _ := net.SplitHostPort(addr)
 
-	svr := dubbingservice.NewServer(
-		impl,
+	opts := []server.Option{
 		server.WithServiceAddr(&net.TCPAddr{IP: net.ParseIP("0.0.0.0"), Port: parsePort(port)}),
-		server.WithRegistry(r),
 		server.WithSuite(tracing.NewServerSuite()),
-		server.WithServerBasicInfo(&rpcinfo.EndpointBasicInfo{
-			ServiceName: "parrot.dubbing",
-		}),
-	)
+		server.WithServerBasicInfo(&rpcinfo.EndpointBasicInfo{ServiceName: "parrot.dubbing"}),
+	}
+	if cfg.EtcdAddr != "" {
+		r, err := registryetcd.NewEtcdRegistry([]string{cfg.EtcdAddr})
+		if err != nil {
+			log.Fatalf("etcd 注册中心初始化失败: %v", err)
+		}
+		opts = append(opts, server.WithRegistry(r))
+		log.Printf("[dubbing-service] 注册到 etcd (%s)", cfg.EtcdAddr)
+	} else {
+		log.Printf("[dubbing-service] 直连模式，未启用 etcd 注册")
+	}
 
-	// 6. 启动 Kitex 服务（后台 goroutine）
+	svr := dubbingservice.NewServer(impl, opts...)
+
 	go func() {
-		log.Printf("[dubbing-service] 启动，监听 %s，已注册到 etcd (%s)", addr, registryAddr)
+		log.Printf("[dubbing-service] 启动，监听 %s", addr)
 		if err := svr.Run(); err != nil {
 			log.Fatalf("[dubbing-service] 启动失败: %v", err)
 		}
@@ -155,8 +150,8 @@ func initDB(cfg *config.Config) *gorm.DB {
 	sqlDB.SetMaxIdleConns(5)
 
 	// 确保本服务写入的 outbox 表存在（独立部署时网关可能未启动）
-	if err := db.AutoMigrate(&model.EventOutbox{}); err != nil {
-		log.Fatalf("[dubbing-service] event_outbox 迁移失败: %v", err)
+	if err := db.AutoMigrate(&model.EventOutbox{}, &model.Task{}, &model.Job{}, &model.Voice{}); err != nil {
+		log.Fatalf("[dubbing-service] 表迁移失败: %v", err)
 	}
 
 	log.Println("[dubbing-service] PostgreSQL 连接成功")

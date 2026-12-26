@@ -2,13 +2,11 @@ package help
 
 import (
 	"context"
-	"fmt"
 	"strconv"
 	"strings"
 
+	"parrot-backend-go/internal/event"
 	"parrot-backend-go/internal/model"
-	"parrot-backend-go/kitex_gen/user"
-	"parrot-backend-go/kitex_gen/user/userservice"
 	"parrot-backend-go/pkg/response"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -16,12 +14,11 @@ import (
 )
 
 type Handler struct {
-	db         *gorm.DB
-	userClient userservice.Client
+	db *gorm.DB
 }
 
-func NewHandler(db *gorm.DB, userClient userservice.Client) *Handler {
-	return &Handler{db: db, userClient: userClient}
+func NewHandler(db *gorm.DB) *Handler {
+	return &Handler{db: db}
 }
 
 // ListTutorials GET /api/help/tutorials（公开）
@@ -101,20 +98,18 @@ func (h *Handler) SubmitFeedback(ctx context.Context, c *app.RequestContext) {
 		feedback.UsageTime = "不到 1 个月"
 	}
 
-	if err := h.db.Create(feedback).Error; err != nil {
+	if err := h.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(feedback).Error; err != nil {
+			return err
+		}
+		return event.AppendToOutbox(tx, event.EventFeedbackReceived, event.FeedbackReceivedEvent{
+			UserID:     userID,
+			FeedbackID: feedback.ID,
+		})
+	}); err != nil {
 		response.Fail400(c, "提交失败")
 		return
 	}
-
-	// 发通知（通过 user-service RPC，notifications 表归 user-service 独占）
-	eventID := fmt.Sprintf("feedback-%d", feedback.ID)
-	_, _ = h.userClient.CreateNotification(ctx, &user.CreateNotificationReq{
-		UserId:  int64(userID),
-		Type:    "system",
-		Title:   "反馈已收到",
-		Desc:    "感谢你的建议，我们会持续优化产品体验。",
-		EventId: eventID,
-	})
 
 	response.OK(c, feedback, "反馈提交成功")
 }

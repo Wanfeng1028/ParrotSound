@@ -1,5 +1,3 @@
-version: "3.8"
-
 services:
   postgres:
     image: postgres:15-alpine
@@ -12,11 +10,12 @@ services:
       - "5432:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U parrot"]
       interval: 5s
       timeout: 3s
-      retries: 5
+      retries: 10
 
   redis:
     image: redis:7-alpine
@@ -29,9 +28,8 @@ services:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
-      retries: 5
+      retries: 10
 
-  # 阶段 2：etcd 服务注册与发现
   etcd:
     image: bitnami/etcd:3.5
     container_name: parrot-etcd
@@ -46,34 +44,37 @@ services:
       test: ["CMD", "etcdctl", "endpoint", "health"]
       interval: 5s
       timeout: 3s
-      retries: 5
+      retries: 10
 
-  # 阶段 3.2：Jaeger 链路追踪（OTLP 接收 4318，UI 16686）
   jaeger:
     image: jaegertracing/all-in-one:1.55
     container_name: parrot-jaeger
     environment:
       COLLECTOR_OTLP_ENABLED: "true"
     ports:
-      - "16686:16686" # Jaeger UI
-      - "4318:4318"   # OTLP HTTP
+      - "16686:16686"
+      - "4318:4318"
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:14269/"]
       interval: 5s
       timeout: 3s
       retries: 5
 
-  # 阶段 2.3：user-service 微服务
   user-service:
     build:
       context: .
       target: user-service
     container_name: parrot-user
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment:
+      PG_HOST: postgres
+      REDIS_URL: redis://redis:6379
       ETCD_ADDR: etcd:2379
       JAEGER_ENDPOINT: jaeger:4318
       USER_SERVICE_PORT: "8890"
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
     depends_on:
       postgres:
         condition: service_healthy
@@ -85,19 +86,25 @@ services:
         condition: service_started
     restart: unless-stopped
 
-  # 阶段 2.3：voice-service 微服务
   voice-service:
     build:
       context: .
       target: voice-service
     container_name: parrot-voice
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment:
+      PG_HOST: postgres
+      REDIS_URL: redis://redis:6379
       ETCD_ADDR: etcd:2379
       JAEGER_ENDPOINT: jaeger:4318
       VOICE_SERVICE_PORT: "8889"
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       etcd:
         condition: service_healthy
@@ -105,17 +112,22 @@ services:
         condition: service_started
     restart: unless-stopped
 
-  # 阶段 2.2：dubbing-service 微服务
   dubbing-service:
     build:
       context: .
       target: dubbing-service
     container_name: parrot-dubbing
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment:
+      PG_HOST: postgres
+      REDIS_URL: redis://redis:6379
       ETCD_ADDR: etcd:2379
       JAEGER_ENDPOINT: jaeger:4318
       DUBBING_SERVICE_PORT: "8888"
+      VOICE_SERVICE_ADDR: voice-service:8889
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
     depends_on:
       postgres:
         condition: service_healthy
@@ -129,16 +141,21 @@ services:
         condition: service_started
     restart: unless-stopped
 
-  # 网关（阶段 3.1：Hertz HTTP 服务）
   server:
     build:
       context: .
       target: gateway
     container_name: parrot-server
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment:
+      PG_HOST: postgres
+      REDIS_URL: redis://redis:6379
       ETCD_ADDR: etcd:2379
       JAEGER_ENDPOINT: jaeger:4318
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
+      UPLOAD_DIR: /app/uploads
     ports:
       - "3000:3000"
     volumes:

@@ -26,7 +26,7 @@ func (h *Handler) Ping(ctx context.Context, c *app.RequestContext) {
 		"time":         time.Now().Format(time.RFC3339),
 		"cacheMode":    "redis",
 		"mysqlMode":    "postgresql",
-		"aiConfigured": h.cfg.AIAPIKey != "",
+		"aiConfigured": h.cfg.AIConfigured(),
 	}, "服务器运行正常")
 }
 
@@ -36,7 +36,7 @@ func (h *Handler) AIModels(ctx context.Context, c *app.RequestContext) {
 	for i, id := range h.cfg.AIModels {
 		models[i] = map[string]interface{}{
 			"id":        id,
-			"provider":  "openai",
+			"provider":  h.cfg.AIProvider,
 			"label":     id,
 			"isDefault": id == h.cfg.AIDefaultModel,
 		}

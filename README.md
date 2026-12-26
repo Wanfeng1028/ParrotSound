@@ -6,7 +6,7 @@
   <p>
     <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/license-MIT-4f46e5.svg" alt="MIT License" /></a>
     <img src="https://img.shields.io/badge/frontend-Vue%203%20%2B%20Vite-22c55e.svg" alt="Vue 3 + Vite" />
-    <img src="https://img.shields.io/badge/backend-Express%20%2B%20Redis%20%2B%20MySQL-2563eb.svg" alt="Express + Redis + MySQL" />
+    <img src="https://img.shields.io/badge/backend-Hertz%20%2B%20Kitex%20%2B%20PostgreSQL-2563eb.svg" alt="Hertz + Kitex + PostgreSQL" />
     <img src="https://img.shields.io/badge/AI-OpenAI%20Compatible-f97316.svg" alt="OpenAI Compatible" />
     <img src="https://img.shields.io/badge/status-Active%20Development-111827.svg" alt="Active Development" />
   </p>
@@ -56,8 +56,15 @@ ParrotSound 是一个全栈 AI 语音产品原型，核心目标不是做静态 
 ### 技术栈
 
 - 前端：`Vue 3`、`Vite`、`TypeScript`、`Element Plus`
-- 后端：`Express`、`JWT`、`Redis adapter`、`MySQL adapter`
+- Go 后端：`Hertz` 网关、`Kitex` 微服务、`PostgreSQL`、`Redis`、`Asynq`、`etcd`、`OpenTelemetry`
+- 兼容后端：`Express`、`JWT`、`Redis adapter`、`MySQL adapter`
 - AI：OpenAI-Compatible `chat/completions`
+
+### Go 后端架构
+
+`parrot-backend-go/` 是当前完整后端实现：Hertz 网关对外提供与前端一致的 HTTP API，内部通过 Kitex 调用 `user-service`、`voice-service`、`dubbing-service`。配音、教学和 AI 文稿走 Asynq 异步任务，前端继续轮询 `/api/tasks/:taskId`。跨服务通知使用 Transactional Outbox。未配置 AI / SMTP 密钥时自动降级为本地 mock 与开发验证码。
+
+详细说明见 [`parrot-backend-go/README.md`](./parrot-backend-go/README.md)。
 
 ### 快速开始
 
@@ -66,17 +73,16 @@ ParrotSound 是一个全栈 AI 语音产品原型，核心目标不是做静态 
 ```bash
 npm install
 
-cd parrot-backend
-npm install
-
-cd ../parrot-frontend
+cd parrot-frontend
 npm install
 ```
+
+Go 后端需要本机 Go、PostgreSQL 与 Redis。Node 兼容后端仍保留在 `parrot-backend/`。
 
 #### 2. 配置环境变量
 
 ```bash
-cd parrot-backend
+cd parrot-backend-go
 cp .env.example .env
 
 cd ../parrot-frontend
@@ -92,14 +98,16 @@ VITE_ENABLE_FRONTEND_DEMO=true
 #### 3. 启动项目
 
 ```bash
-npm run dev
+# 终端 1：Go 后端（需已启动 PostgreSQL / Redis）
+cd parrot-backend-go
+./scripts/start-local.sh
+
+# 终端 2：前端
+npm run dev:frontend
 ```
 
-上述命令会在根目录同时拉起前后端。
+如需使用原来的 Node 后端：
 
-如需单独启动：
-
-- 前端：`npm run dev:frontend`
 - 后端开发模式：`npm run dev:backend`
 - 后端启动模式：`npm run start:backend`
 
@@ -107,6 +115,9 @@ npm run dev
 
 - 前端：`http://localhost:5173`
 - 后端：`http://localhost:3000`
+
+Go 后端演示账号：`demo@parrot.local`（密码见 `DEMO_PASSWORD` 或首次启动日志）  
+管理后台：`admin`（密码见 `ADMIN_PASSWORD` 或首次启动日志）
 
 ### 前端演示账号
 
@@ -189,26 +200,27 @@ npm run dev
 | `VITE_API_BASE_URL` | 后端 API 基础地址 |
 | `VITE_ENABLE_FRONTEND_DEMO` | 是否启用前端演示模式，默认 `false` |
 
-#### 后端
+#### Go 后端
 
 | 变量名 | 说明 |
 | --- | --- |
-| `PORT` | 后端端口 |
+| `PORT` | 网关端口 |
 | `FRONTEND_ORIGIN` | 前端地址，用于 CORS |
 | `JWT_SECRET` | JWT 密钥 |
-| `DATA_DIR` | 本地数据目录 |
 | `UPLOAD_DIR` | 上传目录 |
 | `REQUEST_LOG_SLOW_MS` | 慢请求阈值 |
 | `CACHE_TTL_SECONDS` | 默认缓存时间 |
 | `QUEUE_CONCURRENCY` | 异步任务并发数 |
-| `SMTP_*` | 验证码邮件服务 |
+| `SMTP_*` | 验证码邮件服务，留空则开发模式 |
 | `REDIS_URL` | Redis 连接地址 |
-| `MYSQL_*` | MySQL 连接配置 |
+| `PG_*` | PostgreSQL 连接配置 |
 | `AI_PROVIDER` | AI 提供方名称 |
 | `AI_BASE_URL` | OpenAI-Compatible API 地址 |
-| `AI_API_KEY` | AI 接口密钥 |
+| `AI_API_KEY` | AI 接口密钥，留空则本地 mock |
 | `AI_DEFAULT_MODEL` | 默认模型 |
 | `AI_MODELS` | 可选模型列表 |
+| `ETCD_ADDR` | 服务发现地址，留空则直连微服务 |
+| `JAEGER_ENDPOINT` | OpenTelemetry OTLP HTTP 地址 |
 
 ### GitHub About 建议内容
 
@@ -223,8 +235,15 @@ npm run dev
 ```text
 ParrotSoundReVue/
 |-- docs/
+|   |-- v1.0.md / v1.1.md / v1.2.md
 |   `-- demo/
 |       `-- ai-workflow.svg
+|-- parrot-backend-go/
+|   |-- cmd/
+|   |-- internal/
+|   |-- idl/
+|   |-- migrations/
+|   `-- docker-compose.yml
 |-- parrot-backend/
 |   |-- src/
 |   |   |-- config/
@@ -253,7 +272,8 @@ ParrotSoundReVue/
 当前版本已经完成以下本地验证：
 
 - 前端生产构建：`npm --prefix parrot-frontend run build`
-- 后端启动冒烟测试：`node -e "require('./src/app')"`
+- Go 后端：`go build ./...`、`go vet ./...`、`go test ./...`
+- 网关冒烟：`/api/health`、认证、配音任务轮询、社区、教学、管理后台登录
 
 ### 开源协议
 
@@ -287,25 +307,29 @@ ParrotSound is a full-stack AI voice product prototype built around real product
 ### Tech Stack
 
 - Frontend: `Vue 3`, `Vite`, `TypeScript`, `Element Plus`
-- Backend: `Express`, `JWT`, `Redis adapter`, `MySQL adapter`
+- Go backend: `Hertz` gateway, `Kitex` microservices, `PostgreSQL`, `Redis`, `Asynq`, `etcd`, `OpenTelemetry`
+- Compatible backend: `Express`, `JWT`, `Redis adapter`, `MySQL adapter`
 - AI: OpenAI-Compatible `chat/completions`
+
+### Go Backend Architecture
+
+`parrot-backend-go/` is the completed backend: a Hertz gateway exposes the same HTTP contract as the Vue frontend, and Kitex calls `user-service`, `voice-service`, and `dubbing-service`. Dubbing, teaching, and AI draft jobs run on Asynq; the frontend still polls `/api/tasks/:taskId`. Cross-service notifications use a transactional outbox. Missing AI or SMTP keys fall back to local mocks and development verification codes.
+
+See [`parrot-backend-go/README.md`](./parrot-backend-go/README.md) for setup details.
 
 ### Quick Start
 
 #### 1. Install dependencies
 
 ```bash
-cd parrot-backend
-npm install
-
-cd ../parrot-frontend
+cd parrot-frontend
 npm install
 ```
 
 #### 2. Configure environment variables
 
 ```bash
-cd parrot-backend
+cd parrot-backend-go
 cp .env.example .env
 
 cd ../parrot-frontend
@@ -315,8 +339,8 @@ cp .env.example .env
 #### 3. Start the project
 
 ```bash
-cd parrot-backend
-npm start
+cd parrot-backend-go
+./scripts/start-local.sh
 ```
 
 ```bash
@@ -409,26 +433,27 @@ The current version already includes a first round of full-stack performance and
 | --- | --- |
 | `VITE_API_BASE_URL` | Backend API base URL |
 
-#### Backend
+#### Go backend
 
 | Variable | Description |
 | --- | --- |
-| `PORT` | Backend port |
+| `PORT` | Gateway port |
 | `FRONTEND_ORIGIN` | Frontend origin for CORS |
 | `JWT_SECRET` | JWT secret |
-| `DATA_DIR` | Local data directory |
 | `UPLOAD_DIR` | Upload directory |
 | `REQUEST_LOG_SLOW_MS` | Slow-request threshold |
 | `CACHE_TTL_SECONDS` | Default cache TTL |
 | `QUEUE_CONCURRENCY` | Async task concurrency |
-| `SMTP_*` | Verification email service |
+| `SMTP_*` | Verification email service; empty enables development mode |
 | `REDIS_URL` | Redis connection string |
-| `MYSQL_*` | MySQL connection config |
+| `PG_*` | PostgreSQL connection config |
 | `AI_PROVIDER` | AI provider name |
 | `AI_BASE_URL` | OpenAI-Compatible API base URL |
-| `AI_API_KEY` | AI API key |
+| `AI_API_KEY` | AI API key; empty uses local mock drafts |
 | `AI_DEFAULT_MODEL` | Default model |
 | `AI_MODELS` | Available model list |
+| `ETCD_ADDR` | Service discovery address; empty uses direct RPC |
+| `JAEGER_ENDPOINT` | OpenTelemetry OTLP HTTP endpoint |
 
 ### Suggested GitHub About
 
@@ -443,8 +468,15 @@ Recommended values for the GitHub `About` panel:
 ```text
 ParrotSoundReVue/
 |-- docs/
+|   |-- v1.0.md / v1.1.md / v1.2.md
 |   `-- demo/
 |       `-- ai-workflow.svg
+|-- parrot-backend-go/
+|   |-- cmd/
+|   |-- internal/
+|   |-- idl/
+|   |-- migrations/
+|   `-- docker-compose.yml
 |-- parrot-backend/
 |   |-- src/
 |   |   |-- config/
@@ -472,8 +504,9 @@ ParrotSoundReVue/
 
 Local validation completed for the current version:
 
-- Frontend production build: `npm run build`
-- Backend app smoke test: `node -e "require('./src/app')"`
+- Frontend production build: `npm --prefix parrot-frontend run build`
+- Go backend: `go build ./...`, `go vet ./...`, `go test ./...`
+- Gateway smoke test against `/api/health`, auth, dubbing task polling, community, teaching, and admin login
 
 ### License
 

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"parrot-backend-go/internal/config"
+
 	"github.com/hibiken/asynq"
 )
 
@@ -17,7 +19,7 @@ type Bus struct {
 
 // NewBus 创建事件总线
 func NewBus(redisURL string) *Bus {
-	return &Bus{client: asynq.NewClient(asynq.RedisClientOpt{Addr: redisURL})}
+	return &Bus{client: asynq.NewClient(asynq.RedisClientOpt{Addr: config.RedisAddr(redisURL)})}
 }
 
 // Close 关闭连接
